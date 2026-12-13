@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pip's Dash</title>
+<meta name="claude:search" content="A side-scrolling platformer game you play in the browser. Run and jump as Pip through a level of pits, pipes, question blocks and coins, stomp on blobs, and reach the flag. Works with keyboard or touch buttons. Similar in style to classic Mario-type platformers.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#1d2340;--ink:#f6efe0;--btn:#33407a;--btn-hi:#4a5bb0;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1d2340;--ink:#f6efe0}}
+:root[data-theme="dark"]{--bg:#1d2340;--ink:#f6efe0}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+body{display:flex;flex-direction:column;align-items:center;gap:12px;padding:10px;min-height:100vh;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+canvas{width:100%;max-width:960px;aspect-ratio:3/2;image-rendering:pixelated;border-radius:6px;background:#9ad1d4;touch-action:none}
+.pad{display:flex;justify-content:space-between;width:100%;max-width:960px;gap:10px}
+.pad div{display:flex;gap:10px}
+button{font:700 22px system-ui,sans-serif;color:var(--ink);background:var(--btn);border:0;border-radius:14px;width:76px;height:64px;touch-action:none}
+button.on{background:var(--btn-hi)}
+#jump{width:120px}
+p{margin:0;font-size:14px;opacity:.8;text-align:center}
+</style>
+</head>
+<body>
+<canvas id="c" width="480" height="320"></canvas>
+<div class="pad">
+  <div><button id="bl" aria-label="Move left">◀</button><button id="br" aria-label="Move right">▶</button></div>
+  <button id="mute" aria-label="Toggle sound" style="width:56px">🔊</button><button id="jump" aria-label="Jump">Jump</button>
+</div>
+<p>Arrow keys or A/D to move, Space or W to jump. Stomp blobs, bump ? blocks, reach the flag.</p>
+<script>
+const T=32,VW=480,VH=320,W=120,H=10;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const k={left:0,right:0};let jumpBuf=0,jumpHeld=0;
+let level=0,ck=0,tl=0,items=[],grid,enemies,pops,P,cam,score=0,coins=0,lives=3,state='title',timer=0,frame=0;
+
+const LV=[0,
+{gaps:[[12,14],[24,26],[38,40],[52,54],[66,68],[80,82],[92,94]],pipes:[[18,2],[45,2],[73,2]],
+ put:[[8,5,'B?B'],[11,3,'ccc'],[28,5,'?B?'],[33,7,'ccc'],[48,5,'BBB'],[48,4,'ccc'],[58,5,'B?B?'],[70,4,'ccc'],[86,5,'B?B'],[89,7,'ccc']],
+ en:[9,20,31,43,50,60,76,86,104],sp:.8},
+{gaps:[[30,32],[60,62],[85,87]],pipes:[[12,2],[18,3],[24,2],[40,2],[46,3],[52,2],[68,2],[74,3]],
+ put:[[8,5,'B?B'],[34,5,'BBBB'],[36,3,'?'],[55,4,'ccc'],[64,5,'B?B?B'],[80,7,'ccc'],[91,5,'ccc']],
+ en:[10,15,21,27,36,43,49,57,66,71,78,83,92,106],sp:1}];
+function gen(lv){
+  const r=(s=>()=>(s=s*16807%2147483647)/2147483647)(lv*977+13),d=Math.min(lv/49,1);
+  const gaps=[],pipes=[],put=[],en=[],bad=new Set();
+  let x=8;
+  while(x<88){
+    const t=r();
+    if(t<.3+.2*d){const w=2+(r()<.3+.5*d?1:0);gaps.push([x,x+w-1]);for(let i=x-1;i<=x+w;i++)bad.add(i);if(r()<.6)put.push([x,6,'ccc'.slice(0,w)]);x+=w+3;}
+    else if(t<.6){pipes.push([x,d>.4&&r()<.3?3:2]);for(let i=x-1;i<=x+2;i++)bad.add(i);x+=5;}
+    else{put.push([x,5,r()<.5?'B?B':'?B?']);if(r()<.5)put.push([x,4,'ccc']);x+=4;}
+    x+=r()*3|0;
+  }
+  for(let ex=11;ex<94;ex+=2)if(!bad.has(ex)&&!bad.has(ex+1)&&r()<.1+.2*d){en.push(ex);bad.add(ex);bad.add(ex+1);}
+  return {gaps,pipes,put,en,sp:.6+.6*d};
+}
+function build2(){
+  const L=level<3?LV[level]:gen(level);
+  grid=Array.from({length:H},()=>Array(W).fill(' '));
+  for(let x=0;x<W;x++){if(L.gaps.some(g=>x>=g[0]&&x<=g[1]))continue;grid[8][x]='#';grid[9][x]='#';}
+  const put=(x,y,s)=>{for(let i=0;i<s.length;i++)grid[y][x+i]=s[i];};
+  L.pipes.forEach(([x,h])=>{for(let j=0;j<h;j++){grid[7-j][x]='P';grid[7-j][x+1]='P';}});
+  L.put.forEach(p=>put(...p));
+  for(let i=0;i<5;i++)for(let j=0;j<=i;j++)grid[7-j][96+i]='#';
+  put(102,7,'ccc');grid[7][115]='#';for(let y=2;y<7;y++)grid[y][115]='F';
+  enemies=L.en.map(x=>({x:x*T+4,y:8*T-20,w:24,h:20,vx:-L.sp,vy:0,dead:0}));
+  pops=[];
+}
+function build(){items=[];if(level>0)return build2();
+  grid=Array.from({length:H},()=>Array(W).fill(' '));
+  const gaps=[[22,24],[47,49],[70,72],[88,90]];
+  for(let x=0;x<W;x++){if(gaps.some(g=>x>=g[0]&&x<=g[1]))continue;grid[8][x]='#';grid[9][x]='#';}
+  const put=(x,y,s)=>{for(let i=0;i<s.length;i++)grid[y][x+i]=s[i];};
+  const pipe=(x,h)=>{for(let j=0;j<h;j++){grid[7-j][x]='P';grid[7-j][x+1]='P';}};
+  put(9,5,'B?B?B');put(12,7,'ccc');put(17,4,'?');pipe(19,2);
+  put(22,6,'ccc');put(26,5,'B?B');put(26,4,'ccc');pipe(35,2);pipe(40,2);
+  put(44,7,'ccc');put(47,5,'ccc');put(54,5,'BBBB');put(58,3,'?B?');put(63,4,'ccc');
+  put(70,6,'ccc');put(76,5,'B?B');pipe(80,2);pipe(84,2);put(88,6,'ccc');
+  for(let i=0;i<5;i++)for(let j=0;j<=i;j++)grid[7-j][96+i]='#';
+  put(101,7,'ccc');grid[7][115]='#';for(let y=2;y<7;y++)grid[y][115]='F';
+  enemies=[13,30,38,52,60,66,78,93,105].map(x=>({x:x*T+4,y:8*T-20,w:24,h:20,vx:-.6,vy:0,dead:0}));
+  pops=[];
+}
+function spawn(){P={x:2*T,y:8*T-29,w:20,h:28,vx:0,vy:0,f:1,ground:false,dead:false,shield:false,inv:0};cam=0;tl=(95-(level>>1))*60;}
+function solid(tx,ty){if(tx<0||tx>=W)return true;if(ty<0||ty>=H)return false;return '#B?!P'.includes(grid[ty][tx]);}
+function colX(o){
+  const y0=Math.floor(o.y/T),y1=Math.floor((o.y+o.h-1)/T);
+  if(o.vx>0){const tx=Math.floor((o.x+o.w)/T);for(let y=y0;y<=y1;y++)if(solid(tx,y)){o.x=tx*T-o.w;return true;}}
+  else if(o.vx<0){const tx=Math.floor(o.x/T);for(let y=y0;y<=y1;y++)if(solid(tx,y)){o.x=(tx+1)*T;return true;}}
+  return false;
+}
+function colY(o,isP){
+  const x0=Math.floor(o.x/T),x1=Math.floor((o.x+o.w-1)/T);
+  if(o.vy>0){const ty=Math.floor((o.y+o.h)/T);for(let x=x0;x<=x1;x++)if(solid(x,ty)){o.y=ty*T-o.h;o.vy=0;o.ground=true;return;}}
+  else if(o.vy<0){const ty=Math.floor(o.y/T);for(let x=x0;x<=x1;x++)if(solid(x,ty)){o.y=(ty+1)*T;o.vy=0;
+    if(isP&&grid[ty][x]==='?'){grid[ty][x]='!';if((x+ty+level)%3===0){items.push({x:x*T+6,y:(ty-1)*T+8,w:20,h:20,vx:1.2*P.f,vy:0});snd('power');}else{score+=100;coins++;pops.push({x:x*T+T/2,y:ty*T,t:0});snd('coin');}}return;}}
+}
+function die(f){if(P.dead)return;if(P.shield&&!f){P.shield=false;P.inv=90;snd('hurt');return;}snd('die');P.dead=true;P.vy=-8;lives--;timer=90;}
+function update(){
+  frame++;
+  if(state!=='play'){return;}
+  if(P.dead){P.vy+=.5;P.y+=P.vy;if(--timer<=0){if(lives>0){build();spawn();}else state='over';}return;}
+  if(k.left){P.vx-=.55;P.f=-1;}else if(k.right){P.vx+=.55;P.f=1;}else{P.vx*=.78;if(Math.abs(P.vx)<.1)P.vx=0;}
+  P.vx=Math.max(-3,Math.min(3,P.vx));
+  if(jumpBuf>0){jumpBuf--;if(P.ground){P.vy=-10.5;P.ground=false;jumpBuf=0;snd('jump');}}
+  if(!jumpHeld&&P.vy<-3.5)P.vy=-3.5;
+  P.vy=Math.min(P.vy+.5,11);
+  P.x+=P.vx;colX(P);P.ground=false;P.y+=P.vy;colY(P,true);
+  if(P.x<0)P.x=0;
+  if(P.y>H*T+40)die(1);
+  if(--tl<=0)die(1);if(P.inv>0)P.inv--;
+  for(const it of items){it.vy=Math.min(it.vy+.5,10);it.x+=it.vx;if(colX(it))it.vx=-it.vx;it.y+=it.vy;colY(it,false);
+    if(!it.got&&P.x<it.x+it.w&&P.x+P.w>it.x&&P.y<it.y+it.h&&P.y+P.h>it.y){it.got=1;P.shield=true;score+=500;snd('power');}}
+  items=items.filter(it=>!it.got&&it.y<H*T+40);
+  const tx0=Math.floor(P.x/T),tx1=Math.floor((P.x+P.w)/T),ty0=Math.floor(P.y/T),ty1=Math.floor((P.y+P.h)/T);
+  for(let y=ty0;y<=ty1;y++)for(let x=tx0;x<=tx1;x++)if(grid[y]&&grid[y][x]==='c'){grid[y][x]=' ';score+=50;coins++;snd('coin');}
+  if(P.x+P.w>115*T){score+=Math.floor(tl/60)*10;state=level<49?'next':'win';snd('win');}
+  for(const e of enemies){
+    if(e.dead){e.dead++;continue;}
+    if(Math.abs(e.x-P.x)>VW)continue;
+    e.vy=Math.min(e.vy+.5,10);e.x+=e.vx;if(colX(e))e.vx=-e.vx;
+    e.ground=false;e.y+=e.vy;colY(e,false);
+    if(e.y>H*T+40){e.dead=99;continue;}
+    if(P.x<e.x+e.w&&P.x+P.w>e.x&&P.y<e.y+e.h&&P.y+P.h>e.y){
+      if(P.vy>0&&P.y+P.h-e.y<18){e.dead=1;P.vy=-6.5;score+=200;snd('stomp');}else if(!P.inv)die();
+    }
+  }
+  for(const p of pops)p.t++;pops=pops.filter(p=>p.t<30);
+  cam=Math.max(0,Math.min(W*T-VW,P.x-VW/2+10));
+}
+function sky(){
+  const g=ctx.createLinearGradient(0,0,0,VH);g.addColorStop(0,'#8ccfd8');g.addColorStop(1,'#fbe3b5');
+  ctx.fillStyle=g;ctx.fillRect(0,0,VW,VH);
+  ctx.fillStyle='#fff8';
+  for(let i=0;i<8;i++){const x=((i*190-cam*.3)%(VW+200)+VW+200)%(VW+200)-60,y=30+(i*37%70);
+    ctx.fillRect(x,y,70,14);ctx.fillRect(x+12,y-10,40,12);}
+  ctx.fillStyle='#7fb69a';
+  for(let i=0;i<6;i++){const x=((i*260-cam*.5)%(VW+300)+VW+300)%(VW+300)-120;
+    ctx.beginPath();ctx.moveTo(x,8*T);ctx.lineTo(x+90,8*T-80);ctx.lineTo(x+180,8*T);ctx.fill();}
+}
+function tile(ch,x,y){
+  if(ch==='#'){ctx.fillStyle='#7a4e2d';ctx.fillRect(x,y,T,T);ctx.fillStyle='#3f9a63';ctx.fillRect(x,y,T,8);ctx.fillStyle='#2f7a4d';ctx.fillRect(x,y+8,T,3);}
+  else if(ch==='B'){ctx.fillStyle='#c4552d';ctx.fillRect(x,y,T,T);ctx.fillStyle='#8f3a1c';ctx.fillRect(x,y+15,T,2);ctx.fillRect(x+15,y,2,15);ctx.fillRect(x+7,y+17,2,15);ctx.fillRect(x+23,y+17,2,15);}
+  else if(ch==='?'||ch==='!'){ctx.fillStyle=ch==='?'?'#f2b134':'#a58a5e';ctx.fillRect(x,y,T,T);ctx.fillStyle='#0003';ctx.fillRect(x,y+T-3,T,3);
+    ctx.fillStyle=ch==='?'?'#7a4a00':'#6e5a3a';ctx.font='bold 20px system-ui';ctx.textAlign='center';ctx.fillText(ch==='?'?'?':'',x+16,y+23);}
+  else if(ch==='P'){ctx.fillStyle='#2e9c78';ctx.fillRect(x,y,T,T);ctx.fillStyle='#1f6f55';ctx.fillRect(x,y,4,T);ctx.fillRect(x+T-4,y,4,T);}
+  else if(ch==='F'){ctx.fillStyle='#f6efe0';ctx.fillRect(x+14,y,4,T);if(y<3*T){ctx.fillStyle='#ff5d73';ctx.fillRect(x-12,y+4,26,16);}}
+  else if(ch==='c'){const w=Math.abs(Math.sin(frame/12))*6+2;ctx.fillStyle='#ffd23f';ctx.fillRect(x+16-w,y+8,w*2,16);ctx.fillStyle='#c79a00';ctx.fillRect(x+15,y+11,2,10);}
+}
+function drawP(){
+  const x=Math.round(P.x-cam),y=Math.round(P.y),f=P.f,run=Math.abs(P.vx)>.5&&P.ground&&(frame>>3)%2;
+  ctx.fillStyle='#2b50aa';ctx.fillRect(x+2,y+12,16,10);
+  ctx.fillStyle='#ff5d73';ctx.fillRect(x+(f>0?0:12),y+13,8,4);
+  ctx.fillStyle='#f4c9a0';ctx.fillRect(x+2,y+3,16,10);
+  ctx.fillStyle='#ff5d73';ctx.fillRect(x+1,y,18,5);ctx.fillRect(f>0?x+14:x-2,y+3,8,3);
+  ctx.fillStyle='#222';ctx.fillRect(f>0?x+12:x+5,y+6,3,3);
+  ctx.fillStyle='#1b2f6e';ctx.fillRect(x+(run?0:2),y+22,7,6);ctx.fillRect(x+(run?13:11),y+22,7,6);
+}
+function drawE(e){
+  const x=Math.round(e.x-cam),y=Math.round(e.y);
+  if(e.dead){ctx.fillStyle='#6b3fa0';ctx.fillRect(x,y+14,e.w,6);return;}
+  ctx.fillStyle='#6b3fa0';ctx.fillRect(x+2,y,20,14);ctx.fillRect(x,y+5,24,9);
+  ctx.fillStyle='#fff';ctx.fillRect(x+5,y+5,5,5);ctx.fillRect(x+14,y+5,5,5);
+  ctx.fillStyle='#222';ctx.fillRect(x+7,y+7,2,3);ctx.fillRect(x+16,y+7,2,3);
+  ctx.fillStyle='#3d2260';const s=(frame>>3)%2;ctx.fillRect(x+(s?0:3),y+14,8,6);ctx.fillRect(x+(s?16:13),y+14,8,6);
+}
+function text(s,y,sz){ctx.fillStyle='#fff';ctx.font=`bold ${sz}px system-ui`;ctx.textAlign='center';ctx.fillText(s,VW/2,y);}
+function draw(){
+  sky();
+  const c0=Math.floor(cam/T),c1=c0+Math.ceil(VW/T)+1;
+  for(let y=0;y<H;y++)for(let x=c0;x<=c1&&x<W;x++)if(grid[y][x]!==' ')tile(grid[y][x],x*T-Math.round(cam),y*T);
+  enemies.forEach(drawE);
+  for(const it of items){const ix=Math.round(it.x-cam),iy=Math.round(it.y);ctx.fillStyle='#5ee6ff';ctx.fillRect(ix+2,iy+2,16,16);ctx.fillStyle='#fff';ctx.fillRect(ix+6,iy+6,4,4);}
+  if(!(P.inv&&(frame>>2)%2))drawP();
+  if(P.shield){ctx.strokeStyle='#5ee6ff';ctx.lineWidth=2;ctx.strokeRect(Math.round(P.x-cam)-3,Math.round(P.y)-3,P.w+6,P.h+6);}
+  for(const p of pops){ctx.fillStyle='#ffd23f';ctx.fillRect(Math.round(p.x-cam)-5,p.y-p.t*1.5-10,10,14);}
+  ctx.textAlign='left';ctx.fillStyle='#1d2340';ctx.font='bold 15px system-ui';
+  ctx.fillText('Lv '+(level+1)+'/50  Coins '+coins+'  Score '+score+'  Lives '+Math.max(lives,0),10,22);
+  ctx.textAlign='right';ctx.fillStyle=tl<600?'#c1121f':'#1d2340';ctx.fillText('Time '+Math.max(0,Math.ceil(tl/60)),VW-10,22);ctx.textAlign='left';
+  if(state!=='play'){
+    ctx.fillStyle='#1d2340cc';ctx.fillRect(0,90,VW,130);
+    if(state==='title'){text("Pip's Dash",140,38);text('Tap or press Enter to start',185,16);}
+    if(state==='next'){text('Level '+(level+1)+' clear!',140,36);text('Tap or press Enter for level '+(level+2),185,16);}
+    if(state==='win'){text('You beat all 50 levels!',140,30);text('Score '+score+'. Tap to play again',185,16);}
+    if(state==='over'){text('Game over',140,38);text('Tap to retry from level '+(ck+1),185,16);}
+  }
+}
+function start(l){level=l|0;if(!level){score=0;coins=0;ck=0;}lives=3;build();spawn();state='play';}
+function nextLevel(){level++;if(level%5===0)lives++;if(level%10===0)ck=level;build();spawn();state='play';}
+function act(){if(state==='next')nextLevel();else if(state==='over')start(ck);else if(state!=='play')start(0);else{jumpBuf=8;}}
+let AC,muted=false;
+function initA(){if(!AC){try{AC=new(window.AudioContext||window.webkitAudioContext)();}catch(e){}}if(AC&&AC.state==='suspended')AC.resume();}
+addEventListener('pointerdown',initA);addEventListener('keydown',initA);
+function beep(f,d,ty,s,v){if(!AC||muted)return;const n=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type=ty||'square';o.frequency.setValueAtTime(f,n);if(s)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+s),n+d);g.gain.setValueAtTime(v||.06,n);g.gain.exponentialRampToValueAtTime(.001,n+d);o.connect(g);g.connect(AC.destination);o.start();o.stop(n+d);}
+const seq=(a,d,g)=>a.forEach((f,i)=>setTimeout(()=>beep(f,d),i*g));
+const SND={jump:()=>beep(300,.15,'square',400),coin:()=>seq([988,1319],.12,60),stomp:()=>beep(220,.12,'square',-120),hurt:()=>beep(180,.3,'sawtooth',-120),die:()=>beep(400,.6,'sawtooth',-330),power:()=>seq([523,659,784,1047],.12,70),win:()=>seq([523,659,784,1047,1319],.18,110)};
+function snd(n){SND[n]&&SND[n]();}
+document.getElementById('mute').onclick=e=>{muted=!muted;e.target.textContent=muted?'🔇':'🔊';};
+let last=0,acc=0;
+function loop(t){acc+=Math.min(t-last,100);last=t;while(acc>=16.67){update();acc-=16.67;}draw();requestAnimationFrame(loop);}
+const keymap={ArrowLeft:'left',a:'left',A:'left',ArrowRight:'right',d:'right',D:'right'};
+addEventListener('keydown',e=>{
+  if(keymap[e.key])k[keymap[e.key]]=1;
+  if([' ','ArrowUp','w','W','Enter'].includes(e.key)){e.preventDefault();if(!e.repeat){jumpHeld=1;act();}}
+});
+addEventListener('keyup',e=>{
+  if(keymap[e.key])k[keymap[e.key]]=0;
+  if([' ','ArrowUp','w','W'].includes(e.key))jumpHeld=0;
+});
+function hold(id,on,off){const b=document.getElementById(id);
+  b.addEventListener('pointerdown',e=>{e.preventDefault();b.classList.add('on');on();});
+  ['pointerup','pointerleave','pointercancel'].forEach(n=>b.addEventListener(n,()=>{b.classList.remove('on');off();}));}
+hold('bl',()=>k.left=1,()=>k.left=0);
+hold('br',()=>k.right=1,()=>k.right=0);
+hold('jump',()=>{jumpHeld=1;act();},()=>jumpHeld=0);
+cv.addEventListener('pointerdown',()=>{if(state!=='play')act();});
+build();spawn();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
